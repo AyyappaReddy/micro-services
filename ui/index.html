@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Microservices Dashboard</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+    }
+
+    header {
+      background: #1e293b;
+      border-bottom: 1px solid #334155;
+      padding: 18px 32px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header h1 { font-size: 1.3rem; font-weight: 600; color: #f8fafc; }
+    header span { font-size: 0.75rem; background: #6366f1; color: #fff; padding: 2px 8px; border-radius: 99px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+      padding: 28px 32px;
+      max-width: 1400px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .card-header {
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid #334155;
+    }
+    .card-header h2 { font-size: 0.95rem; font-weight: 600; }
+    .badge {
+      font-size: 0.7rem;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-weight: 600;
+    }
+    .badge-blue   { background: #1d4ed8; color: #bfdbfe; }
+    .badge-green  { background: #15803d; color: #bbf7d0; }
+    .badge-purple { background: #7c3aed; color: #ede9fe; }
+
+    .card-body { padding: 16px 20px; flex: 1; }
+
+    /* Form */
+    form { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+    form input, form select {
+      background: #0f172a;
+      border: 1px solid #475569;
+      border-radius: 8px;
+      padding: 8px 12px;
+      color: #e2e8f0;
+      font-size: 0.85rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    form input:focus, form select:focus { border-color: #6366f1; }
+    form button {
+      background: #6366f1;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 9px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    form button:hover { background: #4f46e5; }
+
+    /* List */
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .list-item {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 0.82rem;
+      line-height: 1.6;
+    }
+    .list-item .item-title { font-weight: 600; color: #f1f5f9; margin-bottom: 2px; }
+    .list-item .item-sub   { color: #94a3b8; }
+    .list-item .price      { color: #34d399; font-weight: 600; }
+    .list-item .order-meta { display: flex; flex-direction: column; gap: 2px; }
+
+    .empty { color: #475569; font-size: 0.82rem; font-style: italic; }
+
+    .status-dot {
+      display: inline-block;
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      margin-right: 6px;
+    }
+    .dot-green { background: #22c55e; }
+    .dot-red   { background: #ef4444; }
+
+    .service-url {
+      font-size: 0.7rem;
+      color: #64748b;
+      margin-top: 4px;
+    }
+
+    .divider {
+      border: none;
+      border-top: 1px solid #334155;
+      margin: 14px 0;
+    }
+
+    .section-label {
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      margin-bottom: 8px;
+      font-weight: 600;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 24px; right: 24px;
+      background: #22c55e;
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 0.3s, transform 0.3s;
+      pointer-events: none;
+      z-index: 9999;
+    }
+    .toast.error { background: #ef4444; }
+    .toast.show  { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>Microservices Dashboard</h1>
+  <span>3 services</span>
+</header>
+
+<div class="grid">
+
+  <!-- ── USER SERVICE ── -->
+  <div class="card">
+    <div class="card-header">
+      <h2>👤 User Service</h2>
+      <span class="badge badge-blue">:3001</span>
+    </div>
+    <div class="card-body">
+
+      <p class="section-label">Add User</p>
+      <form id="user-form">
+        <input id="user-name"  type="text"  placeholder="Name"  required />
+        <input id="user-email" type="email" placeholder="Email" required />
+        <button type="submit">+ Add User</button>
+      </form>
+
+      <hr class="divider"/>
+      <p class="section-label">All Users</p>
+      <div class="list" id="user-list"><p class="empty">Loading…</p></div>
+    </div>
+  </div>
+
+  <!-- ── PRODUCT SERVICE ── -->
+  <div class="card">
+    <div class="card-header">
+      <h2>📦 Product Service</h2>
+      <span class="badge badge-green">:3002</span>
+    </div>
+    <div class="card-body">
+
+      <p class="section-label">Add Product</p>
+      <form id="product-form">
+        <input id="product-name"  type="text"   placeholder="Product name" required />
+        <input id="product-price" type="number" placeholder="Price (USD)"  required min="0"/>
+        <button type="submit">+ Add Product</button>
+      </form>
+
+      <hr class="divider"/>
+      <p class="section-label">All Products</p>
+      <div class="list" id="product-list"><p class="empty">Loading…</p></div>
+    </div>
+  </div>
+
+  <!-- ── ORDER SERVICE ── -->
+  <div class="card">
+    <div class="card-header">
+      <h2>🛒 Order Service</h2>
+      <span class="badge badge-purple">:3003</span>
+    </div>
+    <div class="card-body">
+
+      <p class="section-label">Place Order</p>
+      <form id="order-form">
+        <select id="order-user"    required><option value="">Select user…</option></select>
+        <select id="order-product" required><option value="">Select product…</option></select>
+        <button type="submit">Place Order</button>
+      </form>
+
+      <hr class="divider"/>
+      <p class="section-label">All Orders</p>
+      <div class="list" id="order-list"><p class="empty">Loading…</p></div>
+    </div>
+  </div>
+
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const USER_URL    = 'http://localhost:3001';
+  const PRODUCT_URL = 'http://localhost:3002';
+  const ORDER_URL   = 'http://localhost:3003';
+
+  // ── Toast helper ────────────────────────────────────────────────────────────
+  function showToast(msg, isError = false) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.className = 'toast' + (isError ? ' error' : '') + ' show';
+    setTimeout(() => t.className = 'toast', 3000);
+  }
+
+  // ── Render helpers ──────────────────────────────────────────────────────────
+  function renderUsers(users) {
+    const el = document.getElementById('user-list');
+    if (!users.length) { el.innerHTML = '<p class="empty">No users yet.</p>'; return; }
+    el.innerHTML = users.map(u => `
+      <div class="list-item">
+        <div class="item-title">#${u.id} — ${u.name}</div>
+        <div class="item-sub">${u.email}</div>
+      </div>`).join('');
+
+    // Populate order dropdown
+    const sel = document.getElementById('order-user');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">Select user…</option>' +
+      users.map(u => `<option value="${u.id}" ${u.id == cur ? 'selected' : ''}>${u.name}</option>`).join('');
+  }
+
+  function renderProducts(products) {
+    const el = document.getElementById('product-list');
+    if (!products.length) { el.innerHTML = '<p class="empty">No products yet.</p>'; return; }
+    el.innerHTML = products.map(p => `
+      <div class="list-item">
+        <div class="item-title">#${p.id} — ${p.name}</div>
+        <div class="item-sub price">$${p.price}</div>
+      </div>`).join('');
+
+    // Populate order dropdown
+    const sel = document.getElementById('order-product');
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">Select product…</option>' +
+      products.map(p => `<option value="${p.id}" ${p.id == cur ? 'selected' : ''}>${p.name} — $${p.price}</option>`).join('');
+  }
+
+  function renderOrders(orders) {
+    const el = document.getElementById('order-list');
+    if (!orders.length) { el.innerHTML = '<p class="empty">No orders yet.</p>'; return; }
+    el.innerHTML = [...orders].reverse().map(o => `
+      <div class="list-item">
+        <div class="order-meta">
+          <div class="item-title">Order #${o.id}</div>
+          <div class="item-sub">👤 ${o.userName} &nbsp;·&nbsp; 📦 ${o.productName}</div>
+          <div class="item-sub price">$${o.price} &nbsp;·&nbsp; ${new Date(o.createdAt).toLocaleString()}</div>
+        </div>
+      </div>`).join('');
+  }
+
+  // ── Fetch + render all ──────────────────────────────────────────────────────
+  async function loadUsers() {
+    try {
+      const res = await fetch(`${USER_URL}/users`);
+      renderUsers(await res.json());
+    } catch { document.getElementById('user-list').innerHTML = '<p class="empty" style="color:#ef4444">⚠ user-service offline</p>'; }
+  }
+
+  async function loadProducts() {
+    try {
+      const res = await fetch(`${PRODUCT_URL}/products`);
+      renderProducts(await res.json());
+    } catch { document.getElementById('product-list').innerHTML = '<p class="empty" style="color:#ef4444">⚠ product-service offline</p>'; }
+  }
+
+  async function loadOrders() {
+    try {
+      const res = await fetch(`${ORDER_URL}/orders`);
+      renderOrders(await res.json());
+    } catch { document.getElementById('order-list').innerHTML = '<p class="empty" style="color:#ef4444">⚠ order-service offline</p>'; }
+  }
+
+  function loadAll() { loadUsers(); loadProducts(); loadOrders(); }
+
+  // ── Forms ───────────────────────────────────────────────────────────────────
+  document.getElementById('user-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name  = document.getElementById('user-name').value.trim();
+    const email = document.getElementById('user-email').value.trim();
+    try {
+      const res = await fetch(`${USER_URL}/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error);
+      e.target.reset();
+      showToast(`User "${name}" created!`);
+      loadUsers();
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  document.getElementById('product-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const name  = document.getElementById('product-name').value.trim();
+    const price = parseFloat(document.getElementById('product-price').value);
+    try {
+      const res = await fetch(`${PRODUCT_URL}/products`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, price }),
+      });
+      if (!res.ok) throw new Error((await res.json()).error);
+      e.target.reset();
+      showToast(`Product "${name}" created!`);
+      loadProducts();
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  document.getElementById('order-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const userId    = parseInt(document.getElementById('order-user').value);
+    const productId = parseInt(document.getElementById('order-product').value);
+    try {
+      const res = await fetch(`${ORDER_URL}/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, productId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      showToast(`Order #${data.id} placed!`);
+      loadOrders();
+    } catch (err) { showToast(err.message, true); }
+  });
+
+  // ── Boot ────────────────────────────────────────────────────────────────────
+  loadAll();
+  // Auto-refresh every 10 seconds
+  setInterval(loadAll, 10000);
+</script>
+</body>
+</html>

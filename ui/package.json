@@ -1,0 +1,12 @@
+{
+  "name": "ui-service",
+  "version": "1.0.0",
+  "description": "Static UI server for microservices demo",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
