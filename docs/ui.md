@@ -8,7 +8,7 @@
 - List and create products
 - Create and list orders
 
-It acts as a thin client for the API microservices.
+`ui` is frontend-only. API routing is handled by `api-gateway`.
 
 ## Technology
 
@@ -18,26 +18,26 @@ It acts as a thin client for the API microservices.
 
 ## Port
 
-- Default: `8080`
+- Default: `8081`
 - Configurable with `PORT`
 
 ## Files
 
-- `server.js`: Express server that serves static files from the UI folder
+- `server.js`: Express server that serves static files only
 - `index.html`: Dashboard UI, API calls, rendering, and form handling
 
 ## API Targets Used by the Browser
 
-`index.html` is configured to call:
+`index.html` is configured to call same-origin gateway paths:
 
-- `http://localhost:3001` (`user-service`)
-- `http://localhost:3002` (`product-service`)
-- `http://localhost:3003` (`order-service`)
+- `/api/users`
+- `/api/products`
+- `/api/orders`
 
 Important:
 
-- This is correct for local access from your host browser.
-- If you later serve UI from another domain/host, update these URLs or introduce environment-based configuration.
+- The browser should access UI via `api-gateway` at `http://localhost:8080`.
+- Direct UI access at `http://localhost:8081` is mainly for debugging.
 
 ## Main UI Behavior
 
@@ -50,8 +50,21 @@ Important:
 - Product form:
   - `POST /products`
 - Order form:
-  - `POST /orders`
+  - `POST /api/orders`
 - Displays success/error toasts for operations
+
+## Health Endpoints
+
+- `GET /health`
+- `GET /ready`
+
+## Logging
+
+The UI service emits structured JSON logs and records:
+
+- request duration
+- request ID
+- service startup
 
 ## Run Locally
 
@@ -63,7 +76,8 @@ npm start
 
 Then open:
 
-- `http://localhost:8080`
+- `http://localhost:8081` (direct)
+- `http://localhost:8080` (recommended through gateway)
 
 ## Docker
 
@@ -75,10 +89,9 @@ npm start
 
 Port mapping in Compose:
 
-- host `8080` -> container `8080`
+- internal only, no host port by default
 
 ## Limitations
 
-- Hardcoded API base URLs in `index.html`
 - No authentication/authorization
 - No frontend build pipeline or tests

@@ -34,6 +34,18 @@ Seed data at startup:
 
 ## Endpoints
 
+### GET /health
+
+Liveness endpoint.
+
+- Success: `200 OK`
+
+### GET /ready
+
+Readiness endpoint.
+
+- Success: `200 OK`
+
 ### GET /products
 
 Returns all products.
@@ -72,7 +84,17 @@ Supports:
 
 - `Access-Control-Allow-Origin: *`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
-- `Access-Control-Allow-Headers: Content-Type`
+- `Access-Control-Allow-Headers: Content-Type, X-Request-Id, traceparent`
+
+## Logging
+
+The service emits structured JSON logs for:
+
+- service startup
+- request completion
+- product creation events
+
+Every request carries or generates an `X-Request-Id`. If a `traceparent` header is present, it is included in logs so traces can be correlated later.
 
 ## Run Locally
 
