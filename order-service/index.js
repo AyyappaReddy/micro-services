@@ -11,8 +11,12 @@ const PORT = process.env.PORT || 3003;
 const USER_SERVICE_URL = process.env.USER_SERVICE_URL || 'http://localhost:3001';
 const PRODUCT_SERVICE_URL = process.env.PRODUCT_SERVICE_URL || 'http://localhost:3002';
 const DATABASE_URL = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/orders_db';
+const WEBHOOK_URL = process.env.WEBHOOK_URL || null;
+const WEBHOOK_AUTH_TOKEN = process.env.WEBHOOK_AUTH_TOKEN || null;
+const WEBHOOK_MAX_RETRIES = Number.parseInt(process.env.WEBHOOK_MAX_RETRIES || '3', 10);
 
 const pool = new Pool({ connectionString: DATABASE_URL });
+const eventQueue = [];
 
 function log(level, message, meta = {}) {
   console.log(JSON.stringify({
@@ -54,6 +58,77 @@ async function ensureDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      id SERIAL PRIMARY KEY,
+      idempotency_key TEXT NOT NULL UNIQUE,
+      request_hash TEXT NOT NULL,
+      response_code INTEGER NOT NULL,
+      response_body JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+function buildRequestHash(body) {
+  return JSON.stringify({
+    userId: body.userId,
+    productId: body.productId,
+  });
+}
+
+async function queueWebhookEvent(event) {
+  eventQueue.push({ event, attempts: 0, queuedAt: Date.now() });
+}
+
+async function processEventQueue() {
+  if (!WEBHOOK_URL || eventQueue.length === 0) {
+    return;
+  }
+
+  const next = eventQueue.shift();
+  next.attempts += 1;
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Event-Type': next.event.type,
+    'X-Request-Id': next.event.requestId,
+  };
+
+  if (WEBHOOK_AUTH_TOKEN) {
+    headers.Authorization = `Bearer ${WEBHOOK_AUTH_TOKEN}`;
+  }
+
+  try {
+    const webhookRes = await fetch(WEBHOOK_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(next.event),
+    });
+
+    if (!webhookRes.ok) {
+      throw new Error(`Webhook status ${webhookRes.status}`);
+    }
+
+    log('info', 'webhook.delivered', {
+      requestId: next.event.requestId,
+      orderId: next.event.payload.id,
+      attempts: next.attempts,
+    });
+  } catch (error) {
+    if (next.attempts < WEBHOOK_MAX_RETRIES) {
+      eventQueue.push(next);
+    }
+
+    log('warn', 'webhook.delivery_failed', {
+      requestId: next.event.requestId,
+      orderId: next.event.payload.id,
+      attempts: next.attempts,
+      error: error.message,
+      requeued: next.attempts < WEBHOOK_MAX_RETRIES,
+    });
+  }
 }
 
 async function waitForDatabase(maxAttempts = 15, delayMs = 2000) {
@@ -75,7 +150,7 @@ async function waitForDatabase(maxAttempts = 15, delayMs = 2000) {
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Request-Id, traceparent');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Request-Id, traceparent, Idempotency-Key');
 
   if (req.method === 'OPTIONS') {
     return res.sendStatus(204);
@@ -116,6 +191,14 @@ app.get('/ready', asyncHandler(async (req, res) => {
   }
 }));
 
+app.get('/events/queue-depth', (req, res) => {
+  res.json({
+    service: serviceName,
+    queueDepth: eventQueue.length,
+    webhookEnabled: Boolean(WEBHOOK_URL),
+  });
+});
+
 app.get('/orders', asyncHandler(async (req, res) => {
   const result = await pool.query('SELECT * FROM orders ORDER BY id ASC');
   res.json(result.rows.map(mapOrderRow));
@@ -136,6 +219,49 @@ app.post('/orders', asyncHandler(async (req, res) => {
   const { userId, productId } = req.body;
   if (!userId || !productId) {
     return res.status(400).json({ error: 'userId and productId are required' });
+  }
+
+  const idempotencyKey = req.header('idempotency-key');
+  if (!idempotencyKey) {
+    return res.status(400).json({ error: 'idempotency-key header is required' });
+  }
+
+  const requestHash = buildRequestHash(req.body);
+  let keyReservedByThisRequest = false;
+
+  const reservation = await pool.query(
+    `INSERT INTO idempotency_keys (idempotency_key, request_hash, response_code, response_body)
+     VALUES ($1, $2, $3, $4::jsonb)
+     ON CONFLICT (idempotency_key) DO NOTHING
+     RETURNING id`,
+    [idempotencyKey, requestHash, 202, JSON.stringify({ status: 'processing' })]
+  );
+
+  keyReservedByThisRequest = reservation.rowCount > 0;
+
+  if (!keyReservedByThisRequest) {
+    const existingKey = await pool.query(
+      `SELECT request_hash, response_code, response_body
+       FROM idempotency_keys
+       WHERE idempotency_key = $1`,
+      [idempotencyKey]
+    );
+
+    const existing = existingKey.rows[0];
+    if (!existing) {
+      return res.status(409).json({ error: 'idempotency-key conflict, please retry' });
+    }
+
+    if (existing.request_hash !== requestHash) {
+      return res.status(409).json({ error: 'idempotency-key reused with different payload' });
+    }
+
+    if (existing.response_code === 202) {
+      return res.status(409).json({ error: 'order creation already in progress for this idempotency-key' });
+    }
+
+    log('info', 'order.idempotent_replay', { requestId: req.requestId, idempotencyKey });
+    return res.status(existing.response_code).json(existing.response_body);
   }
 
   try {
@@ -167,6 +293,20 @@ app.post('/orders', asyncHandler(async (req, res) => {
     );
 
     const newOrder = mapOrderRow(insertResult.rows[0]);
+    await pool.query(
+      `UPDATE idempotency_keys
+       SET response_code = $2, response_body = $3::jsonb
+       WHERE idempotency_key = $1`,
+      [idempotencyKey, 201, JSON.stringify(newOrder)]
+    );
+
+    await queueWebhookEvent({
+      type: 'order.created',
+      requestId: req.requestId,
+      createdAt: new Date().toISOString(),
+      payload: newOrder,
+    });
+
     log('info', 'order.created', {
       requestId: req.requestId,
       orderId: newOrder.id,
@@ -176,6 +316,10 @@ app.post('/orders', asyncHandler(async (req, res) => {
 
     return res.status(201).json(newOrder);
   } catch (error) {
+    if (keyReservedByThisRequest) {
+      await pool.query('DELETE FROM idempotency_keys WHERE idempotency_key = $1', [idempotencyKey]);
+    }
+
     log('error', 'order.create.failed', {
       requestId: req.requestId,
       error: error.message,
@@ -199,6 +343,12 @@ app.use((error, req, res, next) => {
 
 waitForDatabase()
   .then(() => {
+    setInterval(() => {
+      processEventQueue().catch(error => {
+        log('error', 'event.queue.processor_failed', { error: error.message });
+      });
+    }, 1000);
+
     app.listen(PORT, () => {
       log('info', 'service.started', { port: PORT });
     });

@@ -21,6 +21,9 @@ This stack is now prepared for the next learning phase:
 
 - [Architecture details](./docs/architecture.md)
 - [System design roadmap](./docs/system-design-roadmap.md)
+- [Application changelog for system design](./docs/application-changelog.md)
+- [Cloud deployment architecture blueprint](./docs/cloud-deployment-architecture.md)
+- [Entire system design diagram (draw.io)](./docs/system-design-entire.drawio)
 - [api-gateway documentation](./docs/api-gateway.md)
 - [user-service documentation](./docs/user-service.md)
 - [product-service documentation](./docs/product-service.md)
@@ -31,7 +34,7 @@ This stack is now prepared for the next learning phase:
 
 The application is composed of 5 application services plus a PostgreSQL database:
 
-1. **api-gateway** (`:8080`)
+1. **api-gateway** (`:8443` HTTPS, `:8080` HTTP redirect)
 2. **ui** (`:8081`, internal in Docker)
 3. **user-service** (`:3001`)
 4. **product-service** (`:3002`)
@@ -52,7 +55,7 @@ before creating an order.
 ```mermaid
 flowchart LR
   B[Browser]
-  G[api-gateway:8080]
+  G[api-gateway:8443]
   UI[ui:8081]
   U[user-service:3001]
   P[product-service:3002]
@@ -209,8 +212,9 @@ docker compose up --build
 
 When startup completes:
 
-- UI: `http://localhost:8080`
-- Gateway-backed API entrypoint: `http://localhost:8080/api/orders`
+- UI: `https://localhost:8443`
+- Gateway-backed API entrypoint: `https://localhost:8443/api/orders`
+- HTTP on `http://localhost:8080` redirects to HTTPS
 - user-service: `http://localhost:3001/users`
 - product-service: `http://localhost:3002/products`
 - order-service: `http://localhost:3003/orders`
@@ -284,12 +288,12 @@ PORT=8081 npm start
 cd api-gateway
 npm install
 # Linux/macOS:
-PORT=8080 UI_SERVICE_URL=http://localhost:8081 USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 ORDER_SERVICE_URL=http://localhost:3003 npm start
+PORT=8080 HTTPS_ENABLED=true HTTPS_PORT=8443 HTTP_TO_HTTPS_REDIRECT=true UI_SERVICE_URL=http://localhost:8081 USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 ORDER_SERVICE_URL=http://localhost:3003 npm start
 # Windows PowerShell:
-# $env:PORT="8080"; $env:UI_SERVICE_URL="http://localhost:8081"; $env:USER_SERVICE_URL="http://localhost:3001"; $env:PRODUCT_SERVICE_URL="http://localhost:3002"; $env:ORDER_SERVICE_URL="http://localhost:3003"; npm start
+# $env:PORT="8080"; $env:HTTPS_ENABLED="true"; $env:HTTPS_PORT="8443"; $env:HTTP_TO_HTTPS_REDIRECT="true"; $env:UI_SERVICE_URL="http://localhost:8081"; $env:USER_SERVICE_URL="http://localhost:3001"; $env:PRODUCT_SERVICE_URL="http://localhost:3002"; $env:ORDER_SERVICE_URL="http://localhost:3003"; npm start
 ```
 
-Open `http://localhost:8080`.
+Open `https://localhost:8443`.
 
 If you want to access UI directly without gateway for debugging:
 
@@ -297,12 +301,12 @@ If you want to access UI directly without gateway for debugging:
 
 ### API Quick Test (curl)
 
-Use the gateway endpoints on `:8080`.
+Use the gateway HTTPS endpoints on `:8443`.
 
 ### Create a user through the gateway
 
 ```bash
-curl -X POST http://localhost:8080/api/users \
+curl -k -X POST https://localhost:8443/api/users \
   -H "Content-Type: application/json" \
   -d '{"name":"Charlie","email":"charlie@example.com"}'
 ```
@@ -310,7 +314,7 @@ curl -X POST http://localhost:8080/api/users \
 ### Create a product through the gateway
 
 ```bash
-curl -X POST http://localhost:8080/api/products \
+curl -k -X POST https://localhost:8443/api/products \
   -H "Content-Type: application/json" \
   -d '{"name":"Headset","price":129}'
 ```
@@ -318,15 +322,16 @@ curl -X POST http://localhost:8080/api/products \
 ### Create an order through the gateway
 
 ```bash
-curl -X POST http://localhost:8080/api/orders \
+curl -k -X POST https://localhost:8443/api/orders \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: demo-order-1" \
   -d '{"userId":1,"productId":2}'
 ```
 
 ### List orders through the gateway
 
 ```bash
-curl http://localhost:8080/api/orders
+curl -k https://localhost:8443/api/orders
 ```
 
 ## Environment Variables
@@ -335,10 +340,21 @@ curl http://localhost:8080/api/orders
 - `DATABASE_URL`: used by `order-service`
 - `USER_SERVICE_URL`: used by `order-service`
 - `PRODUCT_SERVICE_URL`: used by `order-service`
+- `WEBHOOK_URL`: optional webhook target used by `order-service`
+- `WEBHOOK_AUTH_TOKEN`: optional bearer token for webhook delivery
+- `WEBHOOK_MAX_RETRIES`: retry count for webhook delivery
 - `USER_SERVICE_URL`: used by `api-gateway` proxy
 - `PRODUCT_SERVICE_URL`: used by `api-gateway` proxy
 - `ORDER_SERVICE_URL`: used by `api-gateway` proxy
 - `UI_SERVICE_URL`: used by `api-gateway` proxy
+- `HTTPS_ENABLED`: enables HTTPS mode in `api-gateway`
+- `HTTPS_PORT`: HTTPS listener port for `api-gateway`
+- `HTTP_TO_HTTPS_REDIRECT`: enables HTTP redirect to HTTPS in `api-gateway`
+- `HTTPS_CERT_PATH`: optional certificate path for `api-gateway`
+- `HTTPS_KEY_PATH`: optional private key path for `api-gateway`
+- `RATE_LIMIT_WINDOW_MS`: gateway rate-limit window
+- `RATE_LIMIT_MAX`: gateway max requests per window
+- `PRODUCT_CACHE_TTL_MS`: gateway cache TTL for product reads
 
 Docker Compose already provides these values for the containerized setup.
 
@@ -348,7 +364,7 @@ All API services (`user-service`, `product-service`, `order-service`) enable per
 
 - `Access-Control-Allow-Origin: *`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
-- `Access-Control-Allow-Headers: Content-Type, X-Request-Id, traceparent`
+- `Access-Control-Allow-Headers: Content-Type, X-Request-Id, traceparent, Idempotency-Key`
 
 The browser now uses same-origin `/api/*` calls through `api-gateway`. CORS remains useful for direct service testing and external client calls.
 
@@ -383,6 +399,44 @@ Use this as the foundation for adding:
 ## Developer Workflow
 
 Use this section as a quick command reference during development.
+
+### One-Command Local Test Startup
+
+Start required services for local testing in pure local mode (no Docker for app services):
+
+```bash
+./scripts/start-local-test.sh
+```
+
+In default mode, the script starts:
+
+- `user-service`
+- `product-service`
+- `order-service`
+- `ui`
+- `api-gateway`
+
+and expects PostgreSQL to already be running on `localhost:5432`.
+
+Start with Docker Compose mode only when explicitly requested:
+
+```bash
+./scripts/start-local-test.sh --docker
+```
+
+Stop all services started by the script:
+
+```bash
+./scripts/stop-local-test.sh
+```
+
+Notes:
+
+- Gateway starts in HTTPS mode at `https://localhost:8443`.
+- HTTP `http://localhost:8080` redirects to HTTPS.
+- Service logs are written to `.run/logs/`.
+- If `mkcert` is installed, the startup script generates a trusted local certificate in `.run/certs/`.
+- Without `mkcert`, the gateway falls back to a self-signed certificate and browser warnings are expected.
 
 ### Start and Stop
 
@@ -488,7 +542,7 @@ Recommended order:
 2. Start `product-service`
 3. Start `order-service`
 4. Start `ui` on port `8081`
-5. Start `api-gateway` on port `8080`
+5. Start `api-gateway` on ports `8080` and `8443`
 
 For `order-service`, set dependency URLs when running locally:
 
@@ -508,7 +562,21 @@ npm start
 For `api-gateway`, set upstream URLs when running locally:
 
 ```bash
-PORT=8080 UI_SERVICE_URL=http://localhost:8081 USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 ORDER_SERVICE_URL=http://localhost:3003 npm start
+PORT=8080 HTTPS_ENABLED=true HTTPS_PORT=8443 HTTP_TO_HTTPS_REDIRECT=true UI_SERVICE_URL=http://localhost:8081 USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 ORDER_SERVICE_URL=http://localhost:3003 npm start
+```
+
+PowerShell equivalent:
+
+```powershell
+$env:PORT="8080"
+$env:HTTPS_ENABLED="true"
+$env:HTTPS_PORT="8443"
+$env:HTTP_TO_HTTPS_REDIRECT="true"
+$env:UI_SERVICE_URL="http://localhost:8081"
+$env:USER_SERVICE_URL="http://localhost:3001"
+$env:PRODUCT_SERVICE_URL="http://localhost:3002"
+$env:ORDER_SERVICE_URL="http://localhost:3003"
+npm start
 ```
 
 ## Troubleshooting
@@ -528,7 +596,7 @@ PORT=8080 UI_SERVICE_URL=http://localhost:8081 USER_SERVICE_URL=http://localhost
 
 ### Gateway returns `502`
 
-- Check `http://localhost:8080/health`
+- Check `https://localhost:8443/health`
 - Check direct backend health endpoints:
   - `http://localhost:8081/health`
   - `http://localhost:3001/health`

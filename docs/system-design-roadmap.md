@@ -1,221 +1,169 @@
 # System Design Roadmap
 
-This document describes how to evolve the current microservices demo into a stronger learning platform for system design, infrastructure design, and observability.
+This document describes the application-level evolution path for this microservices demo.
 
-## Current State
+Infrastructure concerns (DNS, TLS, load balancers, cloud networking, autoscaling, Kubernetes) are intentionally managed during deployment. This roadmap focuses on service behavior, API contracts, reliability patterns, and data flow.
 
-The repository now has these baseline capabilities:
+For deployment topology and cloud service mapping, see [Cloud Deployment Architecture Blueprint](./cloud-deployment-architecture.md).
 
-- `order-service` persists orders in PostgreSQL
-- `user-service` and `product-service` still use in-memory storage
-- `api-gateway` provides a dedicated edge routing layer
-- `ui` is frontend-only and runs behind the gateway
-- all services expose `/health` and `/ready`
-- all services emit structured JSON logs
-- request IDs and `traceparent` headers are propagated across service calls
+## Current State (Implemented)
 
-This is a good intermediate state because it introduces persistence and edge routing without making the system too complex too early.
+The repository now includes these application-level capabilities:
 
-## Recommended Evolution Path
+- `api-gateway` as single API entrypoint for browser traffic
+- gateway rate limiting on `/api/*`
+- gateway in-memory caching for `GET /api/products*`
+- request ID and `traceparent` propagation across services
+- retry behavior at gateway for idempotent read calls
+- `order-service` persistence in PostgreSQL
+- idempotent `POST /orders` with `Idempotency-Key`
+- in-memory async event queue in `order-service`
+- webhook delivery with retries for `order.created` events
+- `/health` and `/ready` endpoints on all services
+- structured JSON logging across services
 
-### Phase 1: Persistence Boundaries
+These changes already cover major concepts such as API gateways, rate limiting, caching, idempotency, async processing, and webhook integration.
 
-Goals:
+## Concept Coverage Snapshot
 
-- Keep one real database-backed service first
-- Learn service ownership and schema boundaries
-- Understand sync call chains and write paths
+Concepts currently demonstrated in code:
 
-What to do next:
+- Client-server architecture
+- APIs and REST APIs
+- HTTP request/response behavior
+- Proxy and API gateway routing
+- Databases (SQL/PostgreSQL)
+- SQL usage patterns
+- Caching
+- Microservices
+- Message queue pattern (application-level queue semantics)
+- Rate limiting
+- Webhooks
+- Idempotency
 
-- keep `orders` in PostgreSQL
-- later move `users` and `products` into their own dedicated databases or schemas
-- avoid one shared database across all services if the learning goal is service autonomy
+Concepts partially demonstrated (good next depth areas):
 
-Suggested rule:
+- Latency optimization and budgets
+- Database indexing strategy
+- Replication and horizontal scale behavior
+- CAP tradeoffs in failure scenarios
 
-- each service owns its own schema and migration history
-- cross-service reads happen over APIs or events, not by direct table joins across services
+## Updated Evolution Path
 
-## Phase 2: Application Gateway
+### Phase 1: Strengthen Already-Added App Patterns
 
-The dedicated gateway already exposes one browser-facing API surface:
+Goal: harden the newly implemented patterns without introducing infrastructure dependencies.
 
-- `/api/users`
-- `/api/products`
-- `/api/orders`
+Add next:
 
-For a more advanced gateway design, evolve the current gateway or replace it with:
+- gateway timeout budgets per upstream route
+- explicit retry backoff strategy for safe operations
+- better cache controls (TTL by endpoint, stale-while-revalidate behavior)
+- rate limit policies by route criticality
 
-- NGINX
-- Kong
-- Traefik
-- Azure Application Gateway / API Management
-- Kubernetes Ingress + gateway controller
+Learning outcomes:
 
-Gateway responsibilities:
+- latency and reliability tuning at API layer
+- edge policy design for shared microservice backends
 
-- single external entrypoint
-- TLS termination
-- path-based and host-based routing
-- authentication and token validation
-- request throttling and rate limiting
-- web application firewall rules
-- centralized access logs
-- propagation of tracing headers
+### Phase 2: Durable Async Processing
 
-A common target design looks like this:
+Goal: evolve from in-memory queue to durable event workflow.
 
-```mermaid
-flowchart LR
-    Browser --> Gateway[Application Gateway]
-    Gateway --> UI[ui]
-    Gateway --> User[user-service]
-    Gateway --> Product[product-service]
-    Gateway --> Order[order-service]
-    Order --> User
-    Order --> Product
-    Order --> DB[(PostgreSQL)]
-```
+Add next:
 
-## Phase 3: Logging
+- transactional outbox table in `order-service`
+- outbox poller worker process
+- delivery status tracking (`pending`, `delivered`, `failed`)
+- dead-letter handling for permanently failed webhook deliveries
 
-Current logging is structured JSON to stdout. That is the correct starting point.
-
-Why this matters:
-
-- container platforms can scrape stdout easily
-- centralized log platforms work best with structured fields
-- request IDs make cross-service debugging much easier
-
-Next step options:
-
-- Loki + Promtail + Grafana
-- Elasticsearch/OpenSearch + Fluent Bit + Kibana/OpenSearch Dashboards
-- cloud-native logging services
-
-Recommended log fields:
-
-- `timestamp`
-- `level`
-- `service`
-- `message`
-- `requestId`
-- `traceparent`
-- `path`
-- `method`
-- `statusCode`
-- `durationMs`
-
-## Phase 4: Tracing
-
-The services already preserve `traceparent`, which is the right preparation step.
-
-Next implementation path:
-
-- instrument services with OpenTelemetry SDK
-- export traces to an OpenTelemetry Collector
-- send traces to Jaeger, Tempo, Zipkin, or a cloud backend
-
-Target flow:
-
-```mermaid
-flowchart LR
-    Browser --> Gateway
-    Gateway --> UI
-    UI --> Order
-    Order --> User
-    Order --> Product
-    Order --> OTEL[OpenTelemetry Collector]
-    User --> OTEL
-    Product --> OTEL
-    UI --> OTEL
-```
-
-What tracing will teach you:
-
-- end-to-end latency breakdown
-- synchronous call chain cost
-- dependency hot spots
-- failure localization across services
-
-## Phase 5: Metrics and Monitoring
-
-Add:
-
-- Prometheus metrics endpoints
-- dashboards in Grafana
-- alerts on latency, error rate, and saturation
-
-Suggested first metrics:
-
-- request count by route and status
-- request latency histogram
-- database query latency
-- database connection pool usage
-- downstream dependency failure count
-
-Suggested first alerts:
-
-- elevated `5xx` rate on `order-service`
-- increased p95 order creation latency
-- PostgreSQL unavailable
-- gateway `502` spike
-
-## Phase 6: Async Architecture
-
-Once synchronous design is understood, introduce event-driven patterns.
-
-Examples:
-
-- order created events
-- product inventory reservations
-- notification workflows
-
-Possible tooling:
-
-- RabbitMQ
-- Kafka
-- Azure Service Bus
-
-This helps teach:
+Learning outcomes:
 
 - eventual consistency
-- idempotency
-- outbox pattern
-- saga/workflow design
+- reliable event publication
+- failure recovery design
 
-## Recommended Infrastructure Learning Sequence
+### Phase 3: Data Ownership and Read Models
 
-1. Docker Compose with Postgres, logs, and health probes
-2. Dedicated gateway (already implemented) and reverse-proxy hardening
-3. OpenTelemetry Collector + tracing backend
-4. Prometheus + Grafana
-5. Centralized log aggregation
-6. Kubernetes deployment with ingress and autoscaling
+Goal: deepen database design concepts in application code.
 
-## Practical Gateway Pattern For This App
+Add next:
 
-For this specific application, the gateway should own:
+- persist `user-service` and `product-service` (separate schemas or stores)
+- add indexes for query-heavy lookup paths
+- add denormalized order summary read model
+- keep service boundary rule: no cross-service direct table joins
 
-- `/` -> UI static app
-- `/api/users` -> `user-service`
-- `/api/products` -> `product-service`
-- `/api/orders` -> `order-service`
+Learning outcomes:
 
-Benefits:
+- SQL schema ownership
+- indexing and read optimization
+- denormalization tradeoffs
 
-- browser never needs service-specific hostnames
-- CORS complexity is reduced
-- auth and rate limiting can be added in one place
-- traffic policy stays out of business services
+### Phase 4: API Evolution and Integration Style
 
-## Important Design Guidance
+Goal: compare API styles and integration contracts.
 
-Keep the learning surface intentional:
+Add next:
 
-- do not add every platform concern at once
-- introduce one new infrastructure concern per phase
-- measure before optimizing
-- keep service responsibilities narrow
-- prefer explicit boundaries over hidden shared dependencies
+- optional GraphQL read gateway for aggregated read paths
+- API versioning policy (`/api/v1`, `/api/v2`)
+- webhook signature verification strategy
+- pagination, filtering, and sort contracts
+
+Learning outcomes:
+
+- REST vs GraphQL tradeoffs
+- API compatibility management
+- external integration contract design
+
+### Phase 5: Realtime and User-Facing Consistency
+
+Goal: demonstrate push-based updates and consistency behavior in UI.
+
+Add next:
+
+- WebSocket channel for order status updates
+- client reconciliation logic for async state changes
+- idempotent UI retry flows for create operations
+
+Learning outcomes:
+
+- pull vs push architecture decisions
+- eventual consistency in user experience
+
+### Phase 6: Observability as Application Feedback Loop
+
+Goal: make app-level behavior measurable before infra scaling.
+
+Add next:
+
+- request latency histograms and route-level counters
+- queue depth and webhook retry metrics
+- idempotency hit/miss/conflict metrics
+- error budget signals (`5xx`, timeout, dependency failure rates)
+
+Learning outcomes:
+
+- SLI/SLO thinking tied to API behavior
+- bottleneck localization and regression detection
+
+## Practical Learning Checklist (App-Level)
+
+Use this order to keep complexity manageable:
+
+1. Harden gateway policies (timeouts, retries, cache controls)
+2. Make async events durable (outbox + delivery tracking)
+3. Persist all services with clear data ownership
+4. Add indexing and denormalized read models
+5. Add API versioning and optional GraphQL read path
+6. Add WebSockets for realtime UX
+7. Add app-level metrics for reliability and performance
+
+## Design Guidance
+
+- Keep service responsibilities narrow and explicit.
+- Favor deterministic API contracts over hidden coupling.
+- Treat retries as part of API design, not a transport afterthought.
+- Keep idempotency keys and event identities first-class data.
+- Validate behavior under duplicate requests and partial failures.

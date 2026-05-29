@@ -353,10 +353,16 @@
     e.preventDefault();
     const userId    = parseInt(document.getElementById('order-user').value);
     const productId = parseInt(document.getElementById('order-product').value);
+    const idempotencyKey = window.crypto && window.crypto.randomUUID
+      ? window.crypto.randomUUID()
+      : `fallback-${Date.now()}-${Math.random()}`;
     try {
       const res = await fetch(ORDER_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
         body: JSON.stringify({ userId, productId }),
       });
       const data = await res.json();
