@@ -27,6 +27,9 @@
 - `PRODUCT_SERVICE_URL`
   - Docker Compose default: `http://product-service:3002`
   - Local default fallback: `http://localhost:3002`
+- `WEBHOOK_URL` (optional, default disabled)
+- `WEBHOOK_AUTH_TOKEN` (optional bearer token)
+- `WEBHOOK_MAX_RETRIES` (default `3`)
 
 ## Data Model
 
@@ -75,6 +78,22 @@ Returns one order by numeric id.
 - Success: `200 OK`
 - Not found: `404 Not Found` with `{ "error": "Order not found" }`
 
+### GET /events/queue-depth
+
+Returns async event queue status for webhook delivery.
+
+- Success: `200 OK`
+
+Response example:
+
+```json
+{
+  "service": "order-service",
+  "queueDepth": 0,
+  "webhookEnabled": false
+}
+```
+
 ### POST /orders
 
 Creates a new order after validating user and product references.
@@ -88,6 +107,10 @@ Request body:
 }
 ```
 
+Required headers:
+
+- `Idempotency-Key`: unique key for safe retries
+
 Validation and behavior:
 
 1. Returns `400` if `userId` or `productId` is missing
@@ -95,14 +118,31 @@ Validation and behavior:
 3. Calls `GET /products/:id` on `product-service`
 4. Returns `404` if either resource does not exist
 5. Returns `201` with created order when valid
-6. Returns `500` if dependent services are unreachable
+6. Replays previous response when `Idempotency-Key` is reused with same payload
+7. Returns `409` if the same key is reused with a different payload
+8. Returns `500` if dependent services are unreachable
 
 Possible errors:
 
 - `{ "error": "userId and productId are required" }`
+- `{ "error": "idempotency-key header is required" }`
 - `{ "error": "User <id> not found" }`
 - `{ "error": "Product <id> not found" }`
+- `{ "error": "idempotency-key reused with different payload" }`
 - `{ "error": "Could not reach dependent service", "details": "..." }`
+
+## Async Webhook Delivery
+
+When an order is created, the service enqueues an `order.created` event and a background worker attempts to deliver it to `WEBHOOK_URL`.
+
+Behavior:
+
+- Best-effort async delivery
+- Retries up to `WEBHOOK_MAX_RETRIES`
+- Adds headers:
+  - `X-Event-Type: order.created`
+  - `X-Request-Id`
+  - `Authorization: Bearer ...` when `WEBHOOK_AUTH_TOKEN` is set
 
 ## CORS
 
@@ -110,7 +150,7 @@ Supports:
 
 - `Access-Control-Allow-Origin: *`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
-- `Access-Control-Allow-Headers: Content-Type, X-Request-Id, traceparent`
+- `Access-Control-Allow-Headers: Content-Type, X-Request-Id, traceparent, Idempotency-Key`
 
 ## Logging
 
@@ -155,5 +195,6 @@ Port mapping in Compose:
 
 ## Limitations
 
-- No retries, timeout tuning, or circuit breaker for downstream calls
+- Event queue is in-memory and not durable across restarts
+- No circuit breaker for downstream calls
 - No update/delete endpoints
