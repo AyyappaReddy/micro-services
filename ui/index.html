@@ -232,9 +232,9 @@
 <div class="toast" id="toast"></div>
 
 <script>
-  const USER_URL    = 'http://localhost:3001';
-  const PRODUCT_URL = 'http://localhost:3002';
-  const ORDER_URL   = 'http://localhost:3003';
+  const USER_URL    = '/api/users';
+  const PRODUCT_URL = '/api/products';
+  const ORDER_URL   = '/api/orders';
 
   // ── Toast helper ────────────────────────────────────────────────────────────
   function showToast(msg, isError = false) {
@@ -293,21 +293,21 @@
   // ── Fetch + render all ──────────────────────────────────────────────────────
   async function loadUsers() {
     try {
-      const res = await fetch(`${USER_URL}/users`);
+      const res = await fetch(USER_URL);
       renderUsers(await res.json());
     } catch { document.getElementById('user-list').innerHTML = '<p class="empty" style="color:#ef4444">⚠ user-service offline</p>'; }
   }
 
   async function loadProducts() {
     try {
-      const res = await fetch(`${PRODUCT_URL}/products`);
+      const res = await fetch(PRODUCT_URL);
       renderProducts(await res.json());
     } catch { document.getElementById('product-list').innerHTML = '<p class="empty" style="color:#ef4444">⚠ product-service offline</p>'; }
   }
 
   async function loadOrders() {
     try {
-      const res = await fetch(`${ORDER_URL}/orders`);
+      const res = await fetch(ORDER_URL);
       renderOrders(await res.json());
     } catch { document.getElementById('order-list').innerHTML = '<p class="empty" style="color:#ef4444">⚠ order-service offline</p>'; }
   }
@@ -320,7 +320,7 @@
     const name  = document.getElementById('user-name').value.trim();
     const email = document.getElementById('user-email').value.trim();
     try {
-      const res = await fetch(`${USER_URL}/users`, {
+      const res = await fetch(USER_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, email }),
@@ -337,7 +337,7 @@
     const name  = document.getElementById('product-name').value.trim();
     const price = parseFloat(document.getElementById('product-price').value);
     try {
-      const res = await fetch(`${PRODUCT_URL}/products`, {
+      const res = await fetch(PRODUCT_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, price }),
@@ -354,7 +354,7 @@
     const userId    = parseInt(document.getElementById('order-user').value);
     const productId = parseInt(document.getElementById('order-product').value);
     try {
-      const res = await fetch(`${ORDER_URL}/orders`, {
+      const res = await fetch(ORDER_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId, productId }),

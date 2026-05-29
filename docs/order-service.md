@@ -9,6 +9,7 @@
 - Node.js
 - Express
 - node-fetch (for service-to-service HTTP calls)
+- PostgreSQL via `pg`
 
 ## Port
 
@@ -17,6 +18,9 @@
 
 ## Dependencies
 
+- `DATABASE_URL`
+  - Docker Compose default: `postgresql://postgres:postgres@postgres:5432/orders_db`
+  - Local default fallback: `postgresql://postgres:postgres@localhost:5432/orders_db`
 - `USER_SERVICE_URL`
   - Docker Compose default: `http://user-service:3001`
   - Local default fallback: `http://localhost:3001`
@@ -40,9 +44,22 @@ Order object:
 }
 ```
 
-Orders are stored in memory and reset on restart.
+Orders are stored in PostgreSQL and persist across service restarts.
 
 ## Endpoints
+
+### GET /health
+
+Liveness endpoint.
+
+- Success: `200 OK`
+
+### GET /ready
+
+Readiness endpoint.
+
+- Success: `200 OK` when database connectivity succeeds
+- Failure: `503 Service Unavailable` when database is unavailable
 
 ### GET /orders
 
@@ -93,14 +110,26 @@ Supports:
 
 - `Access-Control-Allow-Origin: *`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
-- `Access-Control-Allow-Headers: Content-Type`
+- `Access-Control-Allow-Headers: Content-Type, X-Request-Id, traceparent`
+
+## Logging
+
+The service emits structured JSON logs for:
+
+- startup
+- request completion
+- database retry events
+- order creation events
+- request failures
+
+Every request carries or generates an `X-Request-Id`. If a `traceparent` header exists, it is forwarded to downstream services and included in logs.
 
 ## Run Locally
 
 ```bash
 cd order-service
 npm install
-USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 npm start
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/orders_db USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 npm start
 ```
 
 Windows PowerShell alternative:
@@ -108,6 +137,7 @@ Windows PowerShell alternative:
 ```powershell
 $env:USER_SERVICE_URL="http://localhost:3001"
 $env:PRODUCT_SERVICE_URL="http://localhost:3002"
+$env:DATABASE_URL="postgresql://postgres:postgres@localhost:5432/orders_db"
 npm start
 ```
 
@@ -125,6 +155,5 @@ Port mapping in Compose:
 
 ## Limitations
 
-- No persistence layer
 - No retries, timeout tuning, or circuit breaker for downstream calls
 - No update/delete endpoints

@@ -2,16 +2,26 @@
 
 This repository contains a simple microservices demo built with Node.js and Express. It includes:
 
+- `api-gateway` as the single public entrypoint and router
 - `user-service` for user management
 - `product-service` for product catalog management
 - `order-service` for order creation (depends on user and product services)
-- `ui` for a browser dashboard to interact with all services
+- `ui` for the browser dashboard (served behind the gateway)
 
-All services use in-memory data stores, so data resets when containers/processes restart.
+This stack is now prepared for the next learning phase:
+
+- `order-service` persists orders in PostgreSQL
+- all services expose `health` and `ready` endpoints
+- all services emit structured JSON logs with request IDs
+- the browser talks to a single `/api/*` entrypoint through a dedicated API gateway
+
+`user-service` and `product-service` still use in-memory data stores, so only those datasets reset on restart.
 
 ## Detailed Documentation
 
 - [Architecture details](./docs/architecture.md)
+- [System design roadmap](./docs/system-design-roadmap.md)
+- [api-gateway documentation](./docs/api-gateway.md)
 - [user-service documentation](./docs/user-service.md)
 - [product-service documentation](./docs/product-service.md)
 - [order-service documentation](./docs/order-service.md)
@@ -19,12 +29,16 @@ All services use in-memory data stores, so data resets when containers/processes
 
 ## Architecture Overview
 
-The application is composed of 4 services:
+The application is composed of 5 application services plus a PostgreSQL database:
 
-1. **user-service** (`:3001`)
-2. **product-service** (`:3002`)
-3. **order-service** (`:3003`)
-4. **ui** (`:8080`)
+1. **api-gateway** (`:8080`)
+2. **ui** (`:8081`, internal in Docker)
+3. **user-service** (`:3001`)
+4. **product-service** (`:3002`)
+5. **order-service** (`:3003`)
+6. **postgres** (`:5432`)
+
+The browser sends all traffic to `api-gateway`, which routes API paths and UI pages.
 
 `order-service` performs synchronous calls to:
 
@@ -38,34 +52,43 @@ before creating an order.
 ```mermaid
 flowchart LR
   B[Browser]
-  UI[ui:8080]
+  G[api-gateway:8080]
+  UI[ui:8081]
   U[user-service:3001]
   P[product-service:3002]
   O[order-service:3003]
+  DB[(postgres:5432)]
 
-  B --> UI
-  UI --> U
-  UI --> P
-  UI --> O
+  B --> G
+  G --> UI
+  G --> U
+  G --> P
+  G --> O
   O --> U
   O --> P
+  O --> DB
 ```
 
-For sequence and network details, see [Architecture details](./docs/architecture.md).
+For sequence, gateway, and network details, see [Architecture details](./docs/architecture.md).
 
 ### Request Flow for Order Creation
 
-1. UI sends `POST /orders` to `order-service`
-2. `order-service` validates `userId` by calling `user-service`
-3. `order-service` validates `productId` by calling `product-service`
-4. If both exist, `order-service` creates and stores the order in memory
-5. Created order is returned to UI/client
+1. Browser sends `POST /api/orders` to `api-gateway`
+2. `api-gateway` proxies the request to `order-service`
+3. `order-service` validates `userId` by calling `user-service`
+4. `order-service` validates `productId` by calling `product-service`
+5. If both exist, `order-service` writes the order to PostgreSQL
+6. Created order is returned through the gateway to the browser
 
 ## Repository Structure
 
 ```text
 micro-services/
   docker-compose.yml
+  api-gateway/
+    Dockerfile
+    index.js
+    package.json
   order-service/
     Dockerfile
     index.js
@@ -120,11 +143,14 @@ Endpoints:
 
 - Port: `3003`
 - Depends on:
+  - `DATABASE_URL`
   - `USER_SERVICE_URL` (default `http://localhost:3001`)
   - `PRODUCT_SERVICE_URL` (default `http://localhost:3002`)
 
 Endpoints:
 
+- `GET /health` -> liveness probe
+- `GET /ready` -> readiness probe including database connectivity
 - `GET /orders` -> list all orders
 - `GET /orders/:id` -> get one order
 - `POST /orders` -> create order
@@ -136,15 +162,21 @@ Order creation behavior:
 - Returns `404` if product does not exist
 - Returns `201` with created order if both exist
 - Returns `500` if dependent services are unreachable
+- Persists orders in PostgreSQL
 
-### 4) ui
+### 4) api-gateway
 
 - Port: `8080`
+- Routes:
+  - `/api/users*` -> `user-service`
+  - `/api/products*` -> `product-service`
+  - `/api/orders*` -> `order-service`
+  - `/*` -> `ui`
+
+### 5) ui
+
+- Port: `8081` (when running with gateway locally)
 - Serves static dashboard from `index.html`
-- Interacts with APIs at:
-  - `http://localhost:3001`
-  - `http://localhost:3002`
-  - `http://localhost:3003`
 
 The UI supports:
 
@@ -165,6 +197,7 @@ Choose one runtime option.
 
 - Node.js 18+
 - npm 8+
+- PostgreSQL 16+ or run only the database via Docker Compose
 
 ## Run with Docker Compose (Recommended)
 
@@ -177,9 +210,11 @@ docker compose up --build
 When startup completes:
 
 - UI: `http://localhost:8080`
+- Gateway-backed API entrypoint: `http://localhost:8080/api/orders`
 - user-service: `http://localhost:3001/users`
 - product-service: `http://localhost:3002/products`
 - order-service: `http://localhost:3003/orders`
+- postgres: `localhost:5432`
 
 Stop services:
 
@@ -195,7 +230,15 @@ docker compose down -v
 
 ## Run Locally Without Docker
 
-Open 4 terminals from the `micro-services` directory.
+You still need PostgreSQL for `order-service`.
+
+Quickest option:
+
+```bash
+docker compose up -d postgres
+```
+
+Then open 5 terminals from the `micro-services` directory.
 
 ### Terminal 1: user-service
 
@@ -219,9 +262,9 @@ npm start
 cd order-service
 npm install
 # Linux/macOS:
-USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 npm start
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/orders_db USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 npm start
 # Windows PowerShell:
-# $env:USER_SERVICE_URL="http://localhost:3001"; $env:PRODUCT_SERVICE_URL="http://localhost:3002"; npm start
+# $env:DATABASE_URL="postgresql://postgres:postgres@localhost:5432/orders_db"; $env:USER_SERVICE_URL="http://localhost:3001"; $env:PRODUCT_SERVICE_URL="http://localhost:3002"; npm start
 ```
 
 ### Terminal 4: ui
@@ -229,48 +272,73 @@ USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002
 ```bash
 cd ui
 npm install
-npm start
+# Linux/macOS:
+PORT=8081 npm start
+# Windows PowerShell:
+# $env:PORT="8081"; npm start
+```
+
+### Terminal 5: api-gateway
+
+```bash
+cd api-gateway
+npm install
+# Linux/macOS:
+PORT=8080 UI_SERVICE_URL=http://localhost:8081 USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 ORDER_SERVICE_URL=http://localhost:3003 npm start
+# Windows PowerShell:
+# $env:PORT="8080"; $env:UI_SERVICE_URL="http://localhost:8081"; $env:USER_SERVICE_URL="http://localhost:3001"; $env:PRODUCT_SERVICE_URL="http://localhost:3002"; $env:ORDER_SERVICE_URL="http://localhost:3003"; npm start
 ```
 
 Open `http://localhost:8080`.
 
-## API Quick Test (curl)
+If you want to access UI directly without gateway for debugging:
 
-### Create a user
+- `http://localhost:8081`
+
+### API Quick Test (curl)
+
+Use the gateway endpoints on `:8080`.
+
+### Create a user through the gateway
 
 ```bash
-curl -X POST http://localhost:3001/users \
+curl -X POST http://localhost:8080/api/users \
   -H "Content-Type: application/json" \
   -d '{"name":"Charlie","email":"charlie@example.com"}'
 ```
 
-### Create a product
+### Create a product through the gateway
 
 ```bash
-curl -X POST http://localhost:3002/products \
+curl -X POST http://localhost:8080/api/products \
   -H "Content-Type: application/json" \
   -d '{"name":"Headset","price":129}'
 ```
 
-### Create an order
+### Create an order through the gateway
 
 ```bash
-curl -X POST http://localhost:3003/orders \
+curl -X POST http://localhost:8080/api/orders \
   -H "Content-Type: application/json" \
   -d '{"userId":1,"productId":2}'
 ```
 
-### List orders
+### List orders through the gateway
 
 ```bash
-curl http://localhost:3003/orders
+curl http://localhost:8080/api/orders
 ```
 
 ## Environment Variables
 
 - `PORT`: supported by all services
+- `DATABASE_URL`: used by `order-service`
 - `USER_SERVICE_URL`: used by `order-service`
 - `PRODUCT_SERVICE_URL`: used by `order-service`
+- `USER_SERVICE_URL`: used by `api-gateway` proxy
+- `PRODUCT_SERVICE_URL`: used by `api-gateway` proxy
+- `ORDER_SERVICE_URL`: used by `api-gateway` proxy
+- `UI_SERVICE_URL`: used by `api-gateway` proxy
 
 Docker Compose already provides these values for the containerized setup.
 
@@ -280,17 +348,37 @@ All API services (`user-service`, `product-service`, `order-service`) enable per
 
 - `Access-Control-Allow-Origin: *`
 - `Access-Control-Allow-Methods: GET, POST, OPTIONS`
-- `Access-Control-Allow-Headers: Content-Type`
+- `Access-Control-Allow-Headers: Content-Type, X-Request-Id, traceparent`
 
-This allows the browser UI to call APIs directly from `http://localhost:8080`.
+The browser now uses same-origin `/api/*` calls through `api-gateway`. CORS remains useful for direct service testing and external client calls.
+
+## Gateway And Observability Readiness
+
+This repository now has the minimum hooks needed for system design and infrastructure experiments:
+
+- single browser-facing API entrypoint via `ui`
+- single browser-facing API entrypoint via `api-gateway`
+- request ID propagation using `X-Request-Id`
+- trace context pass-through using `traceparent`
+- structured JSON logs across all services
+- `health` and `ready` probes for load balancers and orchestration
+- PostgreSQL-backed order storage for persistence and query-path design
+
+Use this as the foundation for adding:
+
+- ingress controller or managed cloud application gateway in front of `api-gateway`
+- OpenTelemetry instrumentation and collector export
+- Prometheus metrics and Grafana dashboards
+- centralized log shipping to Loki, Elasticsearch, or OpenSearch
+- auth, rate limiting, and policy enforcement at the gateway layer
 
 ## Known Limitations
 
-- No database persistence (in-memory only)
+- `user-service` and `product-service` are still in-memory
 - No authentication/authorization
 - No retries/circuit breaker for service-to-service calls
-- No health-check endpoints
 - No test suite configured
+- No distributed tracing exporter or metrics endpoint yet
 
 ## Developer Workflow
 
@@ -370,12 +458,15 @@ Inside the container, useful checks include:
 
 ```bash
 node -v
+printenv | grep DATABASE_URL
 printenv | grep SERVICE_URL
 ```
 
 ### Reset Demo Data
 
-Because each service stores data in memory arrays, data is reset when processes restart.
+Because `user-service` and `product-service` store data in memory arrays, those records reset when processes restart.
+
+PostgreSQL-backed orders persist across restarts unless you remove the `postgres-data` volume.
 
 Quick reset steps:
 
@@ -384,7 +475,7 @@ Quick reset steps:
 
 ### Local Development Workflow (Without Docker)
 
-In each service folder (`user-service`, `product-service`, `order-service`, `ui`):
+In each service folder (`user-service`, `product-service`, `order-service`, `ui`, `api-gateway`):
 
 ```bash
 npm install
@@ -396,20 +487,28 @@ Recommended order:
 1. Start `user-service`
 2. Start `product-service`
 3. Start `order-service`
-4. Start `ui`
+4. Start `ui` on port `8081`
+5. Start `api-gateway` on port `8080`
 
 For `order-service`, set dependency URLs when running locally:
 
 ```bash
-USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 npm start
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/orders_db USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 npm start
 ```
 
 PowerShell equivalent:
 
 ```powershell
+$env:DATABASE_URL="postgresql://postgres:postgres@localhost:5432/orders_db"
 $env:USER_SERVICE_URL="http://localhost:3001"
 $env:PRODUCT_SERVICE_URL="http://localhost:3002"
 npm start
+```
+
+For `api-gateway`, set upstream URLs when running locally:
+
+```bash
+PORT=8080 UI_SERVICE_URL=http://localhost:8081 USER_SERVICE_URL=http://localhost:3001 PRODUCT_SERVICE_URL=http://localhost:3002 ORDER_SERVICE_URL=http://localhost:3003 npm start
 ```
 
 ## Troubleshooting
@@ -420,6 +519,22 @@ npm start
 - Verify `USER_SERVICE_URL` and `PRODUCT_SERVICE_URL`
 - If running in Docker, use service DNS names (`http://user-service:3001`, `http://product-service:3002`)
 - If running locally, use `http://localhost:3001` and `http://localhost:3002`
+
+### `order-service` is not ready
+
+- Ensure PostgreSQL is running on `localhost:5432` or in Docker Compose
+- Verify `DATABASE_URL`
+- Check `http://localhost:3003/ready`
+
+### Gateway returns `502`
+
+- Check `http://localhost:8080/health`
+- Check direct backend health endpoints:
+  - `http://localhost:8081/health`
+  - `http://localhost:3001/health`
+  - `http://localhost:3002/health`
+  - `http://localhost:3003/health`
+- Confirm `api-gateway` environment variables point to reachable services
 
 ### Port already in use
 
@@ -433,8 +548,8 @@ npm start
 
 ## Next Improvements (Optional)
 
-- Add persistent data store (PostgreSQL/MongoDB)
-- Add API gateway and centralized routing
-- Add health checks (`/health`) and readiness endpoints
+- Persist `user-service` and `product-service`
+- Add authentication/authorization at the gateway layer
+- Add rate limiting and circuit breaking policy in `api-gateway`
 - Add tests (unit + integration)
 - Add distributed tracing and metrics
